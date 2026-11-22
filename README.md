@@ -26,7 +26,7 @@ scoped down from.
 
 ## Prerequisites
 
-- Node.js 24+ (see `.nvmrc`)
+- Node.js 22.21+ (see `.nvmrc`; also works on 24)
 - A local Postgres server you can create databases on (not installed by this
   project — see below)
 
