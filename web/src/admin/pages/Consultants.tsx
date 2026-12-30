@@ -14,7 +14,11 @@ function zones(): string[] {
   }
 }
 
+const WHATSAPP_PROBLEMS = { removed: "Removed by clinic", offline: "Offline", banned: "Banned by Meta" };
+
 export const whatsappBadge = (c: Consultant) =>
+  c.whatsapp.status ? <Badge tone="bad">{WHATSAPP_PROBLEMS[c.whatsapp.status]}</Badge> :
+  c.whatsapp.paymentIssue ? <Badge tone="warn">Payment needed</Badge> :
   c.whatsapp.mode === "own" ? <Badge tone="good">Own number</Badge> : c.whatsapp.mode === "platform" ? <Badge tone="info">Platform number</Badge> : <Badge>Not connected</Badge>;
 
 export const paymentsBadge = (c: Consultant) =>

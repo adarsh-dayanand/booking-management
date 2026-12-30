@@ -77,8 +77,11 @@ export async function runEmbeddedSignup(config: SignupConfig, timeoutMs = 5 * 60
         return;
       }
       if (data?.type !== "WA_EMBEDDED_SIGNUP") return;
-      if (data.event === "FINISH" && data.data?.phone_number_id && data.data?.waba_id) {
-        chosen = { phoneNumberId: String(data.data.phone_number_id), wabaId: String(data.data.waba_id) };
+      // v5 calls the WhatsApp account `messaging_account_ids`; earlier versions called it `waba_id`
+      const wabaId = data.data?.messaging_account_ids?.[0] ?? data.data?.waba_id;
+      const finished = data.event === "FINISH" || data.event === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING";
+      if (finished && data.data?.phone_number_id && wabaId) {
+        chosen = { phoneNumberId: String(data.data.phone_number_id), wabaId: String(wabaId) };
         maybeFinish();
       } else if (data.event === "CANCEL") {
         fail("You closed the WhatsApp sign-up before finishing.");
@@ -101,7 +104,7 @@ export async function runEmbeddedSignup(config: SignupConfig, timeoutMs = 5 * 60
         config_id: config.configId,
         response_type: "code",
         override_default_response_type: true,
-        extras: { setup: {}, featureType: "", sessionInfoVersion: "3" },
+        extras: { version: "v5" }, // includes onboarding numbers that are already on the WhatsApp Business app
       }
     );
   });

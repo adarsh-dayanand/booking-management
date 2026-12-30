@@ -418,6 +418,14 @@ describe("disconnecting and the settings guard", () => {
     expect((await admin({ whatsappPhoneNumberId: wabaPhones[0].id })).status).toBe(200); // re-sending the same value is a no-op
   });
 
+  it("the admin sees when a connection is broken or needs payment", async () => {
+    const { token, slug } = await onboard();
+    await connect(token);
+    await pool.query("UPDATE tenants SET whatsapp_status = 'banned', whatsapp_payment_issue_at = now() WHERE slug = $1", [slug]);
+    const r = await call("GET", `/v1/admin/tenants/${slug}`, { token: process.env.ADMIN_TOKEN });
+    expect(r.body.consultant.whatsapp).toMatchObject({ status: "banned", paymentIssue: true });
+  });
+
   it("the admin sees who has connected their own number", async () => {
     const { token, slug } = await onboard();
     await connect(token);
