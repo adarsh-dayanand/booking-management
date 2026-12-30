@@ -33,6 +33,9 @@ async function connectionView(t: any) {
     connectedAt: t.whatsapp_connected_at,
     template: t.whatsapp_template_name ? { name: t.whatsapp_template_name, status: null as string | null } : null,
     quality: null as string | null,
+    coexistence: t.whatsapp_coexistence, // the number is also in use on their WhatsApp Business app
+    status: t.whatsapp_status, // null = healthy · removed · offline · banned (from Meta's account_update webhook)
+    paymentIssue: Boolean(t.whatsapp_payment_issue_at),
   };
   if (mode === "own") {
     const token = decrypt(t.whatsapp_access_token_encrypted);
@@ -67,28 +70,47 @@ consultantWhatsappRouter.get("/", async (req, res, next) => {
   }
 });
 
+const SYNCS = [
+  { type: "smb_app_state_sync", column: "whatsapp_contacts_synced_at", label: "contacts" },
+  { type: "history", column: "whatsapp_history_synced_at", label: "chat history" },
+] as const;
+
 /** The steps after the token is saved. Each is retryable, so a failure is a warning (with a Retry button), not a lost login. */
-async function finishSetup(token: string, wabaId: string, phoneNumberId: string, pin: string): Promise<{ warnings: string[]; template: string | null }> {
+async function finishSetup(tenantId: string): Promise<{ warnings: string[] }> {
+  const t = await loadTenant(tenantId);
+  const token = decrypt(t.whatsapp_access_token_encrypted);
   const warnings: string[] = [];
-  try {
-    await meta.registerPhone(token, phoneNumberId, pin);
-  } catch (err) {
-    // an already-registered number is fine; anything else means it can't send yet
-    if (!/already|registered/i.test(metaMessage(err))) warnings.push(`Couldn't register the number for messaging: ${metaMessage(err)}`);
+  if (!t.whatsapp_coexistence) {
+    try {
+      await meta.registerPhone(token, t.whatsapp_phone_number_id, decrypt(t.whatsapp_register_pin_encrypted));
+    } catch (err) {
+      // an already-registered number is fine; anything else means it can't send yet
+      if (!/already|registered/i.test(metaMessage(err))) warnings.push(`Couldn't register the number for messaging: ${metaMessage(err)}`);
+    }
   }
   try {
-    await meta.subscribeApp(token, wabaId);
+    await meta.subscribeApp(token, t.whatsapp_waba_id);
   } catch (err) {
     warnings.push(`Couldn't subscribe to incoming messages: ${metaMessage(err)}`);
   }
-  let template: string | null = null;
   try {
-    await meta.createNotifyTemplate(token, wabaId);
-    template = meta.NOTIFY_TEMPLATE_NAME;
+    await meta.createNotifyTemplate(token, t.whatsapp_waba_id);
+    await pool.query("UPDATE tenants SET whatsapp_template_name = $2 WHERE id = $1", [tenantId, meta.NOTIFY_TEMPLATE_NAME]);
   } catch (err) {
     warnings.push(`Couldn't create the notification template (reminders and alerts outside 24 hours need it): ${metaMessage(err)}`);
   }
-  return { warnings, template };
+  if (t.whatsapp_coexistence) {
+    for (const sync of SYNCS) {
+      if (t[sync.column]) continue;
+      try {
+        await meta.requestSync(token, t.whatsapp_phone_number_id, sync.type);
+        await pool.query(`UPDATE tenants SET ${sync.column} = now() WHERE id = $1`, [tenantId]);
+      } catch (err) {
+        warnings.push(`Couldn't start the ${sync.label} sync Meta requires (retry within 24 hours of connecting, or disconnect and connect again): ${metaMessage(err)}`);
+      }
+    }
+  }
+  return { warnings };
 }
 
 const connectSchema = z.object({
@@ -108,12 +130,16 @@ consultantWhatsappRouter.post("/connect", rateLimit("wa-connect", 10, 60 * 60_00
     const phone = phones.find((p) => p.id === input.phoneNumberId);
     if (!phone) throw new ValidationError("That number doesn't belong to the WhatsApp account you connected");
 
-    const pin = String(randomInt(100_000, 1_000_000));
+    // Ask Meta, not the browser: registering a number that lives on the Business app would take it off the clinic's phone.
+    const coexistence = await meta.isOnBusinessApp(token, phone.id).catch((err) => { throw new ValidationError(`Couldn't check the number with Meta, please try again: ${metaMessage(err)}`); });
+    const pin = coexistence ? null : encrypt(String(randomInt(100_000, 1_000_000)));
     try {
       await pool.query(
         `UPDATE tenants SET whatsapp_phone_number_id = $2, whatsapp_waba_id = $3, whatsapp_access_token_encrypted = $4, whatsapp_register_pin_encrypted = $5,
-           whatsapp_display_phone = $6, whatsapp_verified_name = $7, whatsapp_connected_at = now() WHERE id = $1`,
-        [tenantOf(req), phone.id, input.wabaId, encrypt(token), encrypt(pin), phone.display_phone_number, phone.verified_name]
+           whatsapp_display_phone = $6, whatsapp_verified_name = $7, whatsapp_coexistence = $8, whatsapp_connected_at = now(),
+           whatsapp_template_name = NULL, whatsapp_contacts_synced_at = NULL, whatsapp_history_synced_at = NULL, whatsapp_status = NULL, whatsapp_payment_issue_at = NULL
+         WHERE id = $1`,
+        [tenantOf(req), phone.id, input.wabaId, encrypt(token), pin, phone.display_phone_number, phone.verified_name, coexistence]
       );
     } catch (err) {
       if (isPgError(err, "23505")) throw new ValidationError("That WhatsApp number is already connected to another consultant");
@@ -121,8 +147,7 @@ consultantWhatsappRouter.post("/connect", rateLimit("wa-connect", 10, 60 * 60_00
     }
     clearCredentialCache();
 
-    const { warnings, template } = await finishSetup(token, input.wabaId, phone.id, pin);
-    if (template) await pool.query("UPDATE tenants SET whatsapp_template_name = $2 WHERE id = $1", [tenantOf(req), template]);
+    const { warnings } = await finishSetup(tenantOf(req));
     clearCredentialCache();
     res.status(201).json({ connection: await connectionView(await loadTenant(tenantOf(req))), warnings });
   } catch (err) {
@@ -135,10 +160,8 @@ consultantWhatsappRouter.post("/repair", rateLimit("wa-repair", 20, 60 * 60_000)
   try {
     const t = await loadTenant(tenantOf(req));
     if (!t.whatsapp_access_token_encrypted || !t.whatsapp_waba_id) throw new NotFoundError("No connected WhatsApp number to repair");
-    const token = decrypt(t.whatsapp_access_token_encrypted);
-    const pin = t.whatsapp_register_pin_encrypted ? decrypt(t.whatsapp_register_pin_encrypted) : String(randomInt(100_000, 1_000_000));
-    const { warnings, template } = await finishSetup(token, t.whatsapp_waba_id, t.whatsapp_phone_number_id, pin);
-    if (template) await pool.query("UPDATE tenants SET whatsapp_template_name = $2 WHERE id = $1", [tenantOf(req), template]);
+    await pool.query("UPDATE tenants SET whatsapp_payment_issue_at = NULL WHERE id = $1", [t.id]);
+    const { warnings } = await finishSetup(t.id);
     clearCredentialCache();
     res.json({ connection: await connectionView(await loadTenant(tenantOf(req))), warnings });
   } catch (err) {
@@ -156,7 +179,8 @@ consultantWhatsappRouter.delete("/", async (req, res, next) => {
     }
     await pool.query(
       `UPDATE tenants SET whatsapp_phone_number_id = NULL, whatsapp_waba_id = NULL, whatsapp_access_token_encrypted = NULL, whatsapp_register_pin_encrypted = NULL,
-         whatsapp_display_phone = NULL, whatsapp_verified_name = NULL, whatsapp_template_name = NULL, whatsapp_connected_at = NULL WHERE id = $1`,
+         whatsapp_display_phone = NULL, whatsapp_verified_name = NULL, whatsapp_template_name = NULL, whatsapp_connected_at = NULL,
+         whatsapp_coexistence = false, whatsapp_contacts_synced_at = NULL, whatsapp_history_synced_at = NULL, whatsapp_status = NULL, whatsapp_payment_issue_at = NULL WHERE id = $1`,
       [tenantOf(req)]
     );
     clearCredentialCache();

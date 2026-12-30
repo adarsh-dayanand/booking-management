@@ -35,6 +35,9 @@ let failRegister = false;
 let failTextSend = false;
 let templateExists = false;
 let codeValid = true;
+let onBizApp = false;
+let failLookup = false;
+let failSync: string | null = null;
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
@@ -60,7 +63,10 @@ function fakeMeta(url: string, init: RequestInit = {}): Response | null {
   if (m && method === "GET") return json({ data: [{ status: "APPROVED" }] });
   m = path.match(/^\/(\d+)\/messages$/);
   if (m) return body?.type === "text" && failTextSend ? json({ error: { message: "Re-engagement message" } }, 400) : json({ messages: [{ id: "wamid.x" }] });
+  m = path.match(/^\/(\d+)\/smb_app_data$/);
+  if (m) return body?.sync_type === failSync ? json({ error: { message: "Sync not available yet" } }, 400) : json({ request_id: "req1" });
   m = path.match(/^\/(\d+)$/);
+  if (m && u.searchParams.get("fields")?.includes("is_on_biz_app")) return failLookup ? json({ error: { message: "temporarily unavailable" } }, 500) : json({ is_on_biz_app: onBizApp, platform_type: "CLOUD_API" });
   if (m) {
     const phone = wabaPhones.find((p) => p.id === m![1]);
     return phone ? json({ display_phone_number: phone.display_phone_number, verified_name: phone.verified_name, quality_rating: "GREEN" }) : json({ error: { message: "Unsupported get request" } }, 400);
@@ -120,6 +126,8 @@ beforeEach(() => {
   wabaPhones = [phone()];
   failRegister = failTextSend = templateExists = false;
   codeValid = true;
+  onBizApp = failLookup = false;
+  failSync = null;
   whatsapp.clearCredentialCache();
 });
 
@@ -248,6 +256,59 @@ describe("connecting a consultant's own number", () => {
   it("repair needs a connection", async () => {
     const { token } = await onboard();
     expect((await call("POST", "/v1/consultant/whatsapp/repair", { token })).status).toBe(404);
+  });
+});
+
+describe("connecting a number that stays on the WhatsApp Business app", () => {
+  const syncs = () => sent.filter((s) => s.path.endsWith("/smb_app_data")).map((s) => s.body.sync_type);
+
+  it("never registers it, and asks Meta for both syncs with their token", async () => {
+    const { token, slug } = await onboard();
+    onBizApp = true;
+    const r = await connect(token);
+    expect(r.status).toBe(201);
+    expect(r.body.warnings).toEqual([]);
+    expect(r.body.connection).toMatchObject({ coexistence: true, status: null, paymentIssue: false });
+    expect(sent.some((s) => s.path.endsWith("/register"))).toBe(false);
+    expect(syncs()).toEqual(["smb_app_state_sync", "history"]);
+    expect(sent.find((s) => s.path.endsWith("/smb_app_data"))!.auth).toBe("Bearer TENANT-TOKEN-GOOD-CODE");
+    const t = await row(slug);
+    expect(t.whatsapp_coexistence).toBe(true);
+    expect(t.whatsapp_register_pin_encrypted).toBeNull();
+    expect(t.whatsapp_history_synced_at).toBeTruthy();
+  });
+
+  it("re-running setup retries only the sync that failed (Meta allows each once)", async () => {
+    const { token } = await onboard();
+    onBizApp = true;
+    failSync = "history";
+    expect((await connect(token)).body.warnings[0]).toContain("history");
+    failSync = null;
+    sent.length = 0;
+    const r = await call("POST", "/v1/consultant/whatsapp/repair", { token });
+    expect(r.body.warnings).toEqual([]);
+    expect(syncs()).toEqual(["history"]);
+    expect(sent.some((s) => s.path.endsWith("/register"))).toBe(false);
+  });
+
+  it("stores nothing and registers nothing if Meta can't say what kind of number it is", async () => {
+    const { token, slug } = await onboard();
+    failLookup = true;
+    const r = await connect(token);
+    expect(r.status).toBe(400);
+    expect((await row(slug)).whatsapp_access_token_encrypted).toBeNull();
+    expect(sent.some((s) => s.path.endsWith("/register"))).toBe(false);
+  });
+
+  it("connecting again starts clean: no old disconnect state or sync marks", async () => {
+    const { token, slug } = await onboard();
+    onBizApp = true;
+    await connect(token);
+    await pool.query("UPDATE tenants SET whatsapp_status = 'removed', whatsapp_payment_issue_at = now() WHERE slug = $1", [slug]);
+    sent.length = 0;
+    const r = await connect(token);
+    expect(r.body.connection).toMatchObject({ status: null, paymentIssue: false });
+    expect(syncs()).toEqual(["smb_app_state_sync", "history"]);
   });
 });
 

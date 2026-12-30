@@ -252,3 +252,18 @@ ALTER TABLE tenants ADD COLUMN IF NOT EXISTS whatsapp_display_phone text;       
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS whatsapp_verified_name text;             -- the business name shown on the chat
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS whatsapp_template_name text;             -- approved template used outside the 24h window
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS whatsapp_connected_at timestamptz;
+
+-- Coexistence: the number stays on the clinic's WhatsApp Business app as well as the Cloud API.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS whatsapp_coexistence boolean NOT NULL DEFAULT false;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS whatsapp_contacts_synced_at timestamptz;  -- Meta allows each sync once
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS whatsapp_history_synced_at timestamptz;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS whatsapp_status text CHECK (whatsapp_status IN ('removed', 'offline', 'banned')); -- NULL = healthy
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS whatsapp_payment_issue_at timestamptz;
+
+-- Staff answered a patient from the Business app: the assistant stays quiet for them until this time.
+CREATE TABLE IF NOT EXISTS wa_handoffs (
+  tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  phone text NOT NULL,                               -- digits only, with country code
+  until timestamptz NOT NULL,
+  PRIMARY KEY (tenant_id, phone)
+);
