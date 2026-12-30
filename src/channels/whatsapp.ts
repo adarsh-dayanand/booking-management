@@ -31,9 +31,10 @@ export const clearCredentialCache = (): void => credentialCache.clear();
 export async function credentialsFor(phoneNumberId: string): Promise<SendCredentials | null> {
   const hit = credentialCache.get(phoneNumberId);
   if (hit && hit.expires > Date.now()) return hit.value;
-  const row = (await pool.query("SELECT whatsapp_access_token_encrypted, whatsapp_template_name FROM tenants WHERE whatsapp_phone_number_id = $1", [phoneNumberId])).rows[0];
+  const row = (await pool.query("SELECT whatsapp_access_token_encrypted, whatsapp_template_name, whatsapp_status FROM tenants WHERE whatsapp_phone_number_id = $1", [phoneNumberId])).rows[0];
   let value: SendCredentials | null = null;
-  if (row?.whatsapp_access_token_encrypted) value = { token: decrypt(row.whatsapp_access_token_encrypted), templateName: row.whatsapp_template_name ?? null };
+  if (row?.whatsapp_status) value = null; // removed, offline or banned: nothing can be sent
+  else if (row?.whatsapp_access_token_encrypted) value = { token: decrypt(row.whatsapp_access_token_encrypted), templateName: row.whatsapp_template_name ?? null };
   else if (config.whatsapp.accessToken) value = { token: config.whatsapp.accessToken, templateName: row?.whatsapp_template_name ?? config.whatsapp.notifyTemplate ?? null };
   credentialCache.set(phoneNumberId, { value, expires: Date.now() + 30_000 });
   return value;
@@ -51,7 +52,17 @@ async function graphPost(phoneNumberId: string, payload: object): Promise<void> 
     headers: { Authorization: `Bearer ${creds.token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ messaging_product: "whatsapp", ...payload }),
   });
-  if (!response.ok) throw new Error(`WhatsApp send failed (${response.status}): ${await response.text()}`);
+  if (response.ok) return;
+  const body = await response.text();
+  if (body.includes(String(PAYMENT_ERROR))) await flagPaymentIssue(phoneNumberId);
+  throw new Error(`WhatsApp send failed (${response.status}): ${body}`);
+}
+
+/** Meta's code for "this account can't send until a payment method is sorted out". */
+export const PAYMENT_ERROR = 131042;
+
+export async function flagPaymentIssue(phoneNumberId: string): Promise<void> {
+  await pool.query("UPDATE tenants SET whatsapp_payment_issue_at = now() WHERE whatsapp_phone_number_id = $1", [phoneNumberId]);
 }
 
 export async function sendTemplateMessage(phoneNumberId: string, to: string, text: string): Promise<void> {
@@ -105,6 +116,7 @@ export function renderAsText(response: ChatResponse): string {
 /** What Meta's most common delivery-failure codes mean in practice (https://developers.facebook.com/docs/whatsapp/cloud-api/support/error-codes). */
 const ERROR_HINTS: Record<number, string> = {
   131030: "the recipient isn't on the test number's allowed list: add and verify it under API Setup → Recipient",
+  131042: "a payment problem on the WhatsApp account: add or fix the payment method in WhatsApp Manager",
   131047: "outside the 24-hour window: free text is only allowed within 24h of the person's last message; use an approved template",
   131026: "undeliverable: the number isn't on WhatsApp, or hasn't accepted WhatsApp's latest terms, or runs an unsupported WhatsApp version",
   131049: "Meta chose not to deliver (its per-user marketing/engagement limits); common for test numbers: try again later or message the bot first",

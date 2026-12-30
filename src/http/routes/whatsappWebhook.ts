@@ -7,6 +7,7 @@ import { handleStaffMessage, isStaffNumber } from "../../channels/staffCommands"
 import { touchPatient } from "../../booking/patients";
 import { loadTenantConfig, getTenantSlugByWhatsappPhoneNumberId } from "../../booking/tenant";
 import * as whatsapp from "../../channels/whatsapp";
+import { applyAccountUpdate, isHandedOff, recordEchoes } from "../../channels/whatsappEvents";
 
 export const whatsappWebhookRouter = Router();
 
@@ -56,6 +57,9 @@ async function processMessage(phoneNumberId: string, message: any, contacts: any
     verified: true, // the sender number comes from Meta's signed webhook
   }).catch((err) => console.warn("[whatsappWebhook] could not record patient:", err));
 
+  // Staff are talking to this patient from the Business app: don't talk over them.
+  if (await isHandedOff(tenantConfig.tenant.id, from)) return;
+
   if (!text) {
     await reply("Sorry, I can only read text messages. Please type your request.");
     return;
@@ -84,12 +88,23 @@ whatsappWebhookRouter.post("/", async (req, res) => {
 
   for (const entry of req.body?.entry ?? []) {
     for (const change of entry?.changes ?? []) {
+      const field: string = change?.field ?? "messages";
+      try {
+        if (field === "account_update") await applyAccountUpdate(entry.id, change.value);
+        else if (field === "smb_message_echoes") await recordEchoes(change.value);
+      } catch (err) {
+        console.error(`[whatsappWebhook] failed to process ${field}:`, err);
+      }
+      // Anything else (e.g. the synced history and contacts of a Business app number) is acknowledged and dropped.
       const phoneNumberId: string | undefined = change?.value?.metadata?.phone_number_id;
-      if (!phoneNumberId) continue;
+      if (field !== "messages" || !phoneNumberId) continue;
       // Delivery receipts: the only place Meta says whether a message really reached the phone, and why not.
       for (const status of change.value.statuses ?? []) {
         const line = whatsapp.describeStatus(status);
         if (line) (status.status === "failed" ? console.warn : console.log)(line);
+        if (status.errors?.[0]?.code === whatsapp.PAYMENT_ERROR) {
+          await whatsapp.flagPaymentIssue(phoneNumberId).catch((err) => console.error("[whatsappWebhook] could not flag payment issue:", err));
+        }
       }
       for (const message of change.value.messages ?? []) {
         try {
