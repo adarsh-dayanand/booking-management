@@ -26,7 +26,7 @@ scoped down from.
 
 ## Prerequisites
 
-- Node.js 20+ (tested on Node 24)
+- Node.js 22.21+ (see `.nvmrc`; also works on 24)
 - A local Postgres server you can create databases on (not installed by this
   project — see below)
 
@@ -266,33 +266,24 @@ Two ways to give a consultant a WhatsApp number. They can coexist.
 
 ### A. The consultant connects their own number (Embedded Signup)
 
-Users chat with the **clinic's own number**, under the clinic's name. The consultant opens **WhatsApp** in their dashboard, clicks *Connect WhatsApp number*, signs in with Facebook and picks or adds a number. The platform then stores that consultant's business token (encrypted), registers the number, subscribes your webhook to their WhatsApp account, and creates a generic message template (`booking_update`) in their account. Their messages go out with **their** token; nobody shares one.
+Users chat with the **clinic's own number**. The consultant opens **WhatsApp** in their dashboard, clicks *Connect WhatsApp number*, signs in with Facebook and picks or adds a number. The platform stores that consultant's business token (encrypted), subscribes your webhook to their account and creates a `booking_update` message template. Their messages go out with **their** token.
 
-Setup, once, by the platform operator in the [Meta developer console](https://developers.facebook.com/):
+A number already on the **WhatsApp Business app** keeps working there (Meta calls this *coexistence*). When staff reply to someone from the app, the assistant stays quiet for that person for 12 hours. Such a number is not registered again; a new number is.
 
-1. Use (or create) a **Business** app with the **WhatsApp** product and **Facebook Login for Business**.
-2. Facebook Login for Business → **Configurations** → create one from the *WhatsApp Embedded Signup* template (permissions `whatsapp_business_management` and `whatsapp_business_messaging`). Copy its **Configuration ID**.
-3. App settings → Basic: copy the **App ID** and **App secret**. Facebook Login settings: enable *Login with the JavaScript SDK* and add your site's HTTPS domain to *Allowed domains for the JavaScript SDK*.
-4. In `.env`:
-   ```
-   META_APP_ID=<app id>
-   WHATSAPP_APP_SECRET=<app secret>
-   META_EMBEDDED_SIGNUP_CONFIG_ID=<configuration id>
-   WHATSAPP_VERIFY_TOKEN=<any string>
-   ```
-5. WhatsApp → Configuration: set the **one** webhook for the app to `https://<your-domain>/v1/webhooks/whatsapp` (verify token as above), subscribed to the **messages** field. It serves every connected consultant. For local work, use a tunnel (`ngrok http 4000`); the signup popup also needs an HTTPS page.
+**Platform setup, Meta approval and clinic requirements:** follow [`docs/whatsapp-tech-provider.md`](docs/whatsapp-tech-provider.md).
 
 Things to know:
-- **Development vs live.** While your Meta app is in development mode, only people with a role on the app can complete sign-up. Letting outside clinics connect requires Meta's **App Review** (advanced access to the two WhatsApp permissions), **business verification** and Tech Provider onboarding. Meta's requirements change; follow its current Embedded Signup documentation. This flow has been tested against a simulated Meta API, not a live app.
-- **The number.** It must be able to receive an SMS or call to verify. A number that's active on the regular WhatsApp / WhatsApp Business app **stops working there** once it moves to the Cloud API (Meta's *coexistence* option exists for some business-app numbers; check availability for your country). Use a spare or new number, not a personal one.
-- **Templates.** Reminders, approval requests and web-chat verification codes are sent outside WhatsApp's 24-hour window, so they use the `booking_update` template. Meta reviews it (usually minutes); the WhatsApp page shows its status. Replies to someone who just messaged work immediately.
-- **If a step fails** (e.g. registering the number), the connection is kept and the page shows what went wrong with a *Retry setup* button.
-- **Disconnecting** stops incoming messages and deletes the stored token. The number itself stays in the consultant's own WhatsApp account.
+- **Upgrading an existing database:** run `npm run db:setup` again to add the new columns and table.
+- **Templates.** Messages sent outside WhatsApp's 24-hour window use `booking_update`, which Meta must approve; the WhatsApp page shows its status.
+- **Billing.** Each clinic adds its own payment method in WhatsApp Manager. A refusal for payment reasons (error 131042) shows in both dashboards.
+- **Removed, offline or banned** accounts (Meta's `account_update` webhook) show in both dashboards, and nothing is sent for them.
+- **Disconnecting** stops incoming messages and deletes the stored token. The number stays in the clinic's own WhatsApp account.
+- This has been tested against a simulated Meta API, not a live app.
 
 ### B. A number the platform operator owns (also Meta's test number)
 
 1. Get a test or production number and an access token in the Meta console; set `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_VERIFY_TOKEN` and `WHATSAPP_APP_SECRET` in `.env`.
-2. Register the webhook as in step 5 above.
+2. Register the webhook as described in [`docs/whatsapp-tech-provider.md`](docs/whatsapp-tech-provider.md).
 3. In the **admin console**, open the consultant → Profile → *WhatsApp phone number id* (consultants can't set this themselves).
 4. Optional `WHATSAPP_NOTIFY_TEMPLATE`: an approved template used outside the 24-hour window. Its body needs fixed text around the variable (for example `Update from your clinic: {{1}}. Reply here to book or cancel.`): Meta rejects a body that is only `{{1}}`.
 

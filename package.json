@@ -2,6 +2,9 @@
   "name": "booking-management-bot",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": ">=22.21.0"
+  },
   "description": "Multi-tenant clinic appointment booking POC: Postgres + Google Calendar, embeddable web chat widget, WhatsApp bot.",
   "type": "commonjs",
   "scripts": {

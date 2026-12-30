@@ -32,6 +32,19 @@ function open(page: string, routes: Record<string, unknown>) {
   return api;
 }
 
+describe("admin: broken WhatsApp connections", () => {
+  it.each([
+    [{ status: "removed" as const }, "Removed by clinic"],
+    [{ status: "offline" as const }, "Offline"],
+    [{ status: "banned" as const }, "Banned by Meta"],
+    [{ paymentIssue: true }, "Payment needed"],
+  ])("badges %o", async (problem, label) => {
+    const whatsapp = { mode: "own" as const, displayPhone: null, verifiedName: null, connectedAt: null, ...problem };
+    open("consultants", { "GET /v1/admin/tenants": { tenants: [consultant({ whatsapp })] } });
+    expect(await screen.findByText(label)).toBeInTheDocument();
+  });
+});
+
 describe("admin token login", () => {
   it("links back to the consultant sign-in", () => {
     mockApi({});

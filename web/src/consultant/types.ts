@@ -101,6 +101,10 @@ export interface WhatsAppConnection {
   connectedAt: string | null;
   quality: string | null;
   template: { name: string; status: string | null } | null;
+  /** The number is also in use on the clinic's WhatsApp Business app. */
+  coexistence: boolean;
+  status: "removed" | "offline" | "banned" | null;
+  paymentIssue: boolean;
 }
 
 export interface WhatsAppInfo {

@@ -106,3 +106,16 @@ export async function templateStatus(token: string, wabaId: string, name: string
 export async function phoneDetails(token: string, phoneNumberId: string): Promise<{ display_phone_number: string; verified_name: string; quality_rating?: string }> {
   return graph("GET", `/${encodeURIComponent(phoneNumberId)}?fields=display_phone_number,verified_name,quality_rating`, token);
 }
+
+/** Whether the number is also in use on the WhatsApp Business app ("coexistence"), which changes how it is set up. */
+export async function isOnBusinessApp(token: string, phoneNumberId: string): Promise<boolean> {
+  const r = await graph<{ is_on_biz_app?: boolean; platform_type?: string }>("GET", `/${encodeURIComponent(phoneNumberId)}?fields=is_on_biz_app,platform_type`, token);
+  return r.is_on_biz_app === true;
+}
+
+export type SyncType = "smb_app_state_sync" | "history";
+
+/** Coexistence onboarding requires both syncs within 24 hours. Meta then sends webhooks, which we discard. */
+export async function requestSync(token: string, phoneNumberId: string, syncType: SyncType): Promise<void> {
+  await graph("POST", `/${encodeURIComponent(phoneNumberId)}/smb_app_data`, token, { messaging_product: "whatsapp", sync_type: syncType });
+}

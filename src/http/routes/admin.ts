@@ -63,6 +63,8 @@ function consultantView(t: any) {
       displayPhone: t.whatsapp_display_phone,
       verifiedName: t.whatsapp_verified_name,
       connectedAt: t.whatsapp_connected_at,
+      status: t.whatsapp_status,
+      paymentIssue: Boolean(t.whatsapp_payment_issue_at),
     },
     createdAt: t.created_at,
     counts: t.counts,

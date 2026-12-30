@@ -25,13 +25,12 @@ declare module "express-serve-static-core" {
 
 const app = express();
 
-app.use(
-  express.json({
-    verify: (req, _res, buf) => {
-      (req as Request).rawBody = buf;
-    },
-  })
-);
+const keepRawBody = (req: unknown, _res: unknown, buf: Buffer) => {
+  (req as Request).rawBody = buf;
+};
+// Meta's history sync webhooks are far bigger than the default 100 KB limit; refusing them makes Meta retry.
+app.use("/v1/webhooks/whatsapp", express.json({ limit: "5mb", verify: keepRawBody }));
+app.use(express.json({ verify: keepRawBody }));
 
 app.use((req: Request, res: Response, next: NextFunction) => {
   req.correlationId = (req.headers["x-correlation-id"] as string) || randomUUID();

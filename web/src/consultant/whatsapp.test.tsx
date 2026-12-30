@@ -8,8 +8,8 @@ import { mockApi } from "../test-utils";
 import type { WhatsAppInfo } from "./types";
 
 const SETTINGS = { name: "Demo Clinic", timezone: "Asia/Kolkata", confirmationPolicy: "staff_approval", staffWhatsappNumber: null, reminderHoursBefore: 24, faqText: null, whatsappPhoneNumberId: null };
-const NONE = { mode: "none", phoneNumberId: null, displayPhone: null, verifiedName: null, connectedAt: null, quality: null, template: null } as const;
-const OWN = { mode: "own", phoneNumberId: "1440736872449106", displayPhone: "+91 98765 43210", verifiedName: "Sunrise Dental", connectedAt: "2030-01-01T00:00:00Z", quality: "GREEN", template: { name: "booking_update", status: "APPROVED" } } as const;
+const NONE = { mode: "none", phoneNumberId: null, displayPhone: null, verifiedName: null, connectedAt: null, quality: null, template: null, coexistence: false, status: null, paymentIssue: false } as const;
+const OWN = { mode: "own", phoneNumberId: "1440736872449106", displayPhone: "+91 98765 43210", verifiedName: "Sunrise Dental", connectedAt: "2030-01-01T00:00:00Z", quality: "GREEN", template: { name: "booking_update", status: "APPROVED" }, coexistence: true, status: null, paymentIssue: false } as const;
 const info = (connection: WhatsAppInfo["connection"], available = true): WhatsAppInfo => ({ signup: { available, appId: available ? "1111" : null, configId: available ? "2222" : null, graphVersion: "v25.0" }, connection });
 
 /** Stand-in for Meta's SDK + popup: login() reports a code, and facebook.com posts which number was chosen. */
@@ -46,11 +46,11 @@ function open(connection: WhatsAppInfo["connection"], routes: Record<string, unk
 }
 
 describe("WhatsApp page: connecting", () => {
-  it("explains the requirements, including the warning about numbers already on the WhatsApp app", async () => {
+  it("says an existing WhatsApp Business number keeps working, and that staff replies pause the assistant", async () => {
     open(NONE);
     expect(await screen.findByRole("heading", { name: "Connect your WhatsApp number" })).toBeInTheDocument();
-    expect(screen.getByText(/stop working there/)).toBeInTheDocument();
-    expect(screen.getByText(/spare or new number, not your personal one/)).toBeInTheDocument();
+    expect(screen.getByText(/keeps working in the app/)).toBeInTheDocument();
+    expect(screen.getByText(/assistant stays quiet for them for 12 hours/)).toBeInTheDocument();
   });
 
   it("opens Meta's popup with the platform's app and config, then sends the code and the chosen number to the server", async () => {
@@ -161,8 +161,40 @@ describe("Settings no longer asks for a WhatsApp phone number id", () => {
   });
 });
 
+describe("WhatsApp page: connection problems", () => {
+  it.each([
+    ["removed", /removed this platform's access/],
+    ["offline", /offline/],
+    ["banned", /Meta has disabled/],
+  ] as const)("explains a %s connection instead of calling it connected", async (status, text) => {
+    open({ ...OWN, status });
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(screen.queryByText("Connected")).toBeNull();
+  });
+
+  it("says when Meta refused a message for payment reasons", async () => {
+    open({ ...OWN, paymentIssue: true });
+    expect(await screen.findByText(/payment problem/)).toBeInTheDocument();
+  });
+
+  it("reminds a connected clinic to add a payment method", async () => {
+    open(OWN);
+    expect(await screen.findByText(/payment method in WhatsApp Manager/)).toBeInTheDocument();
+  });
+});
+
 describe("runEmbeddedSignup", () => {
   const config = { appId: "1", configId: "2", graphVersion: "v25.0" };
+
+  it("asks for Embedded Signup v5 and accepts its Business app result", async () => {
+    const login = vi.fn((cb: (r: { authResponse: { code: string } }) => void, _options?: unknown) => {
+      window.dispatchEvent(new MessageEvent("message", { origin: "https://www.facebook.com", data: JSON.stringify({ type: "WA_EMBEDDED_SIGNUP", event: "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING", data: { phone_number_id: "11", is_on_biz_app: true, messaging_account_ids: ["33"], primary_waac_ids: [] } }) }));
+      cb({ authResponse: { code: "C" } });
+    });
+    window.FB = { init: vi.fn(), login };
+    await expect(runEmbeddedSignup(config, 60)).resolves.toEqual({ code: "C", phoneNumberId: "11", wabaId: "33" });
+    expect(login.mock.calls[0][1]).toMatchObject({ extras: { version: "v5" } });
+  });
 
   it("works whichever arrives first: the code or the chosen number", async () => {
     window.FB = { init: vi.fn(), login: vi.fn((cb) => { cb({ authResponse: { code: "C" } }); setTimeout(() => window.dispatchEvent(new MessageEvent("message", { origin: "https://web.facebook.com", data: JSON.stringify({ type: "WA_EMBEDDED_SIGNUP", event: "FINISH", data: { phone_number_id: "11", waba_id: "22" } }) })), 0); }) };
